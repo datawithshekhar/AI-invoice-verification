@@ -54,7 +54,14 @@ def is_gemini_configured() -> bool:
 
 
 def resolve_tesseract_cmd() -> str | None:
-    """Locate the Tesseract OCR executable via env var, PATH, or Windows defaults."""
+    """Locate the Tesseract OCR executable across Linux/Streamlit Cloud and Windows.
+
+    Lookup order:
+    1. ``TESSERACT_CMD`` environment variable (only if the file actually exists here).
+    2. System ``PATH`` via ``shutil.which("tesseract")`` (e.g. ``/usr/bin/tesseract``).
+    3. Standard Linux paths (``/usr/bin/tesseract``, ``/usr/local/bin/tesseract``).
+    4. Standard Windows install paths (only when running on Windows).
+    """
     env_cmd = os.getenv("TESSERACT_CMD", "").strip()
     if env_cmd and Path(env_cmd).is_file():
         return env_cmd
@@ -63,16 +70,34 @@ def resolve_tesseract_cmd() -> str | None:
     if which_cmd:
         return which_cmd
 
-    common_windows_paths = (
+    if os.name != "nt":
+        for linux_path in (Path("/usr/bin/tesseract"), Path("/usr/local/bin/tesseract")):
+            if linux_path.is_file():
+                return str(linux_path)
+        return None
+
+    local_app_data = os.getenv("LOCALAPPDATA", "")
+    common_windows_paths = [
         Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
         Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
-        Path.home() / "AppData" / "Local" / "Programs" / "Tesseract-OCR" / "tesseract.exe",
-    )
+    ]
+    if local_app_data:
+        common_windows_paths.append(Path(local_app_data) / "Programs" / "Tesseract-OCR" / "tesseract.exe")
+    else:
+        common_windows_paths.append(
+            Path.home() / "AppData" / "Local" / "Programs" / "Tesseract-OCR" / "tesseract.exe"
+        )
+
     for candidate in common_windows_paths:
         if candidate.is_file():
             return str(candidate)
 
     return None
+
+
+def is_tesseract_available() -> bool:
+    """Return True if a usable Tesseract executable is found on this system."""
+    return resolve_tesseract_cmd() is not None
 
 
 TESSERACT_CMD = resolve_tesseract_cmd()

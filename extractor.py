@@ -14,6 +14,7 @@ Responsible for:
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 from typing import Any
 
@@ -37,16 +38,27 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 def _configure_tesseract() -> tuple[bool, str | None]:
-    """Verify pytesseract and the Tesseract OCR binary are available."""
+    """Verify pytesseract and the Tesseract OCR binary are available on this OS."""
     if pytesseract is None:
-        return False, "The 'pytesseract' Python package is not installed."
+        return (
+            False,
+            "The 'pytesseract' Python package is not installed. "
+            "Check that 'pytesseract' is listed in requirements.txt.",
+        )
 
     cmd = config.resolve_tesseract_cmd()
     if not cmd:
+        if os.name != "nt":
+            return (
+                False,
+                "Tesseract OCR executable was not found on this Linux/cloud environment. "
+                "Ensure 'packages.txt' contains 'tesseract-ocr', push to GitHub, and "
+                "reboot/redeploy the Streamlit Community Cloud app.",
+            )
         return (
             False,
-            "Tesseract OCR executable was not found. Install Tesseract OCR or set "
-            "TESSERACT_CMD in your .env file.",
+            "Tesseract OCR executable was not found. Install Tesseract OCR on Windows "
+            "or set TESSERACT_CMD in your local .env file.",
         )
 
     pytesseract.pytesseract.tesseract_cmd = cmd
@@ -126,7 +138,17 @@ def _run_ocr(image: Image.Image) -> tuple[str, str | None]:
         )
         return text.strip(), None
     except pytesseract.TesseractNotFoundError:
-        return "", "Tesseract OCR executable could not be executed."
+        if os.name != "nt":
+            return (
+                "",
+                "Tesseract OCR could not be executed. Confirm 'tesseract-ocr' is listed "
+                "in packages.txt and redeploy the Streamlit app.",
+            )
+        return "", "Tesseract OCR executable could not be executed. Check your local Tesseract installation or TESSERACT_CMD."
+    except pytesseract.TesseractError as exc:
+        return "", f"Tesseract OCR engine error (check language pack '{config.OCR_LANGUAGE}'): {exc}"
+    except OSError as exc:
+        return "", f"Operating system error while running Tesseract OCR: {exc}"
     except Exception as exc:
         return "", f"OCR processing failed: {exc}"
 
@@ -157,6 +179,7 @@ def _extract_pdf(file_bytes: bytes, result: dict[str, Any], min_chars: int, dpi:
         result["page_count"] = doc.page_count
         methods_used: set[str] = set()
         page_texts: list[str] = []
+        first_ocr_error: str | None = None
 
         for page_index in range(doc.page_count):
             page_num = page_index + 1
@@ -207,6 +230,8 @@ def _extract_pdf(file_bytes: bytes, result: dict[str, Any], min_chars: int, dpi:
             ocr_text, ocr_err = _run_ocr(img)
             page_warning = ocr_err
             if ocr_err:
+                if first_ocr_error is None:
+                    first_ocr_error = ocr_err
                 result["warnings"].append(f"Page {page_num}: {ocr_err}")
 
             # Prefer OCR text when available; otherwise keep any tiny digital text snippet
@@ -237,7 +262,7 @@ def _extract_pdf(file_bytes: bytes, result: dict[str, Any], min_chars: int, dpi:
 
         result["full_text"] = "\n\n".join(page_texts).strip()
         if not result["full_text"]:
-            result["error"] = (
+            result["error"] = first_ocr_error or (
                 "No readable text could be extracted from this PDF. "
                 "Check scan quality or ensure Tesseract OCR is properly configured."
             )
